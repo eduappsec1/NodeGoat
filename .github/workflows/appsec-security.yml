@@ -1,0 +1,118 @@
+name: AppSec Security Pipeline
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  sast-bearer:
+    name: SAST - Bearer
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run Bearer SAST scan
+        id: bearer
+        uses: bearer/bearer-action@v2
+        continue-on-error: true
+        with:
+          path: .
+          scanner: sast
+          format: sarif
+          output: bearer-results.sarif
+          severity: critical,high,medium
+
+      - name: Upload Bearer SARIF to GitHub Code Scanning
+        if: always() && hashFiles('bearer-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: bearer-results.sarif
+
+      - name: Upload Bearer report as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bearer-sast-report
+          path: bearer-results.sarif
+          retention-days: 7
+
+  sca-dependency-check:
+    name: SCA - OWASP Dependency-Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run OWASP Dependency-Check
+        id: dependency-check
+        uses: dependency-check/Dependency-Check_Action@main
+        continue-on-error: true
+        with:
+          project: NodeGoat
+          path: .
+          format: HTML
+          out: reports/dependency-check
+          args: >
+            --failOnCVSS 11
+            --enableRetired
+            --prettyPrint
+
+      - name: Upload Dependency-Check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-sca-report
+          path: reports/dependency-check
+          retention-days: 7
+
+  secret-scan-gitleaks:
+    name: Secret Scan - Gitleaks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare Gitleaks report folder
+        run: mkdir -p reports/gitleaks
+
+      - name: Run Gitleaks secret scan
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "$PWD:/path" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            git /path \
+              --verbose \
+              --redact \
+              --report-format=json \
+              --report-path=/path/reports/gitleaks/gitleaks-report.json \
+              --exit-code 1
+
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-secret-scan-report
+          path: reports/gitleaks
+          retention-days: 7
